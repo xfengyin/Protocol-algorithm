@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.golden_baseline import FLOAT_TOL, collect_all, compare_snapshots
+from tests.golden_baseline import collect_all, compare_snapshots
 
 GOLDEN_PATH = Path(__file__).with_name("golden") / "protocol_algorithm_baseline.json"
 
