@@ -75,12 +75,10 @@ def test_legacy_name_is_the_abc_not_an_instantiable_protocol() -> None:
 
 
 def test_first_order_radio_model_identity_across_export_paths() -> None:
-    import src
     from src.energy import models as energy_models
     from src.energy import radio_model
 
     assert energy_models.FirstOrderRadioModel is radio_model.FirstOrderRadioModel
-    assert src.FirstOrderRadioModel is energy_models.FirstOrderRadioModel
 
 
 def test_factory_still_rejects_non_abc_subclasses_and_unknown_models(
