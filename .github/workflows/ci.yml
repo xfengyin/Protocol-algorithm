@@ -1,0 +1,364 @@
+name: CI Pipeline
+
+# 本仓真相源已切到 GitHub（tier-github，见 FLEET-MANIFEST）：此 workflow 从 .gitea/workflows/ci.yml
+# 迁移而来，门禁逐条保留（black/isort/flake8/mypy、bandit、pytest 3.11/3.12 + --cov-fail-under=44、
+# pip-audit、wheel 打包导入校验、各负控），只把 runs-on 与 action 来源适配 GitHub 可用版本。
+# .gitea/workflows/ci.yml 不再作为验收依据。
+
+on:
+  push:
+    branches: [master, main, develop]
+  pull_request:
+    branches: [master, main, develop]
+  workflow_dispatch:
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+# 同一分支的新 run 直接取代旧的，避免重复排队。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # -------------------------------------------
+  # 代码质量检查
+  # -------------------------------------------
+  lint:
+    name: Code Quality Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Create venv (隔离共享 toolcache)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: |
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install black==24.3.0 isort==5.13.2 flake8==7.0.0 mypy==1.9.0
+          .venv/bin/pip install types-PyYAML==6.0.12.20240311
+
+      - name: Check Black formatting
+        run: |
+          .venv/bin/black --check --diff src/ tests/ examples/ main.py cli.py __init__.py
+
+      - name: Check import sorting
+        run: |
+          .venv/bin/isort --check-only --diff src/ tests/ examples/ main.py cli.py __init__.py
+
+      - name: Run flake8
+        run: |
+          .venv/bin/flake8 src/ tests/ examples/ main.py cli.py __init__.py --statistics
+
+      - name: Run mypy type check
+        run: |
+          .venv/bin/mypy src/ tests/ examples/ main.py cli.py __init__.py --ignore-missing-imports \
+            --no-strict-optional \
+            --warn-unused-ignores \
+            --explicit-package-bases
+
+      - name: Verify mypy gate can fail (negative control)
+        run: |
+          probe=/tmp/mypy-negative-control
+          rm -rf "$probe" && mkdir -p "$probe"
+          printf '%s\n' 'y: int = "not an int"' 'def f() -> int:' '    return "no"' > "$probe/planted.py"
+          if .venv/bin/mypy "$probe/planted.py" --ignore-missing-imports --no-strict-optional \
+               > "$probe/out.txt" 2>&1; then
+            echo "::error::mypy 门禁失效：对必然出错的输入没有报错（该检查本身不可信）"
+            cat "$probe/out.txt"
+            exit 1
+          fi
+          echo "negative control OK：mypy 对植入的类型错误返回非零"
+          cat "$probe/out.txt"
+
+  # -------------------------------------------
+  # 安全扫描
+  # -------------------------------------------
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Create venv (隔离共享 toolcache)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install security tools
+        run: |
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install bandit==1.7.8
+
+      - name: Run Bandit security scan
+        run: |
+          set +e
+          .venv/bin/bandit -r src/ \
+            --format=custom \
+            --confidence-level=medium \
+            --severity-level=medium \
+            --exclude=tests/ \
+            --output=bandit-report.txt
+          rc=$?
+          echo "bandit exit code = $rc (0=无 >=medium 问题)"
+          echo "---------------- bandit-report.txt ----------------"
+          if [ -f bandit-report.txt ]; then cat bandit-report.txt; else echo "(bandit 没有产出报告文件)"; fi
+          exit $rc
+
+      - name: Verify Bandit gate can fail (negative control)
+        run: |
+          probe=/tmp/bandit-negative-control
+          rm -rf "$probe" && mkdir -p "$probe"
+          printf '%s\n' \
+            'import subprocess' \
+            'password = "hunter2"' \
+            'def bad(text):' \
+            '    return eval(text)' \
+            'def sh(cmd):' \
+            '    return subprocess.Popen(cmd, shell=True)' \
+            > "$probe/planted.py"
+          if .venv/bin/bandit -r "$probe" \
+               --confidence-level=medium --severity-level=medium --format=custom > "$probe/out.txt" 2>&1; then
+            echo "::error::Bandit 门禁失效：对必然违规的输入没有报错（该检查本身不可信）"
+            cat "$probe/out.txt"
+            exit 1
+          fi
+          echo "negative control OK：bandit 对植入的违规样本返回非零"
+          cat "$probe/out.txt"
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports
+          path: bandit-report.txt
+          retention-days: 30
+
+  # -------------------------------------------
+  # 单元测试与覆盖率
+  # -------------------------------------------
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Create venv (隔离共享 toolcache)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: |
+          .venv/bin/python -m pip install --upgrade pip setuptools
+          .venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pip install pytest==9.1.1 pytest-cov==7.1.0 pytest-xdist==3.8.0
+          .venv/bin/pip install pip-audit==2.10.1
+
+      - name: Run tests with coverage
+        if: matrix.python-version == '3.11'
+        run: |
+          .venv/bin/pytest tests/ \
+            -v \
+            --cov=src \
+            --cov-fail-under=44 \
+            --cov-report=xml:coverage.xml \
+            --cov-report=html:htmlcov \
+            --cov-report=term-missing:skip-covered \
+            --junitxml=junit-report.xml \
+            --numprocesses=auto \
+            --durations=10
+
+      - name: Verify coverage gate can fail (negative control)
+        if: matrix.python-version == '3.11'
+        run: |
+          if .venv/bin/pytest tests/test_energy.py -q --cov=src --cov-fail-under=90 \
+               --cov-report=xml:/tmp/cov-negative-control.xml \
+               > /tmp/cov-negative-control.txt 2>&1; then
+            echo "::error::coverage 门禁失效：阈值 90 却没有让 pytest 失败"
+            tail -20 /tmp/cov-negative-control.txt
+            exit 1
+          fi
+          if ! grep -q "Required test coverage of 90% not reached" /tmp/cov-negative-control.txt; then
+            echo "::error::pytest 失败原因不是覆盖率门禁（这条断言防止把真实测试失败当成门禁生效）"
+            tail -20 /tmp/cov-negative-control.txt
+            exit 1
+          fi
+          echo "negative control OK：--cov-fail-under 会让 job 红"
+          grep "Required test coverage" /tmp/cov-negative-control.txt
+
+      - name: Run tests without coverage
+        if: matrix.python-version != '3.11'
+        run: |
+          .venv/bin/pytest tests/ \
+            -v \
+            --junitxml=junit-report.xml \
+            --numprocesses=auto \
+            --durations=10
+
+      - name: Audit installed dependencies (known vulnerabilities)
+        if: matrix.python-version == '3.11'
+        run: |
+          .venv/bin/pip-audit --progress-spinner=off --timeout=30
+
+      - name: Verify dependency-audit gate can fail (negative control)
+        if: matrix.python-version == '3.11'
+        run: |
+          printf 'pyyaml==5.3.1\n' > /tmp/dep-audit-negative-control.txt
+          if .venv/bin/pip-audit --progress-spinner=off --timeout=30 \
+               --disable-pip --no-deps -r /tmp/dep-audit-negative-control.txt; then
+            echo "::error::依赖审计门禁失效：对已知含 2 个漏洞的 pyyaml==5.3.1 没有报错"
+            exit 1
+          fi
+          echo "negative control OK：pip-audit 对已知有漏洞的输入返回非零"
+
+      - name: Verify built wheel is importable (packaging)
+        if: matrix.python-version == '3.11'
+        run: |
+          set -e
+          REPO_ROOT="$PWD"
+          .venv/bin/pip install -q build
+          .venv/bin/python -m build --wheel -o /tmp/wheelhouse .
+          ls -l /tmp/wheelhouse
+          .venv/bin/pip install --no-deps --force-reinstall /tmp/wheelhouse/*.whl
+          cd /tmp
+          REPO_ROOT="$REPO_ROOT" "$REPO_ROOT/.venv/bin/python" -I - <<'PY'
+          import glob
+          import os
+          import pathlib
+          import sys
+          import sysconfig
+          import zipfile
+
+          repo = pathlib.Path(os.environ["REPO_ROOT"]).resolve()
+          print("sys.path[0:3] =", sys.path[:3])
+          leaked = [p for p in sys.path if pathlib.Path(p or ".").resolve() == repo]
+          assert not leaked, f"仓库根混进 sys.path：{leaked}"
+          print("隔离检查 OK：仓库根不在 sys.path")
+
+          import src  # noqa: E402  必须晚于隔离断言
+          import src.ai  # noqa: E402,F401
+          import src.energy  # noqa: E402,F401
+          import src.models  # noqa: E402,F401
+          import src.simulation  # noqa: E402,F401
+
+          p = pathlib.Path(src.__file__).resolve()
+          site = pathlib.Path(sysconfig.get_paths()["purelib"]).resolve()
+          assert p.is_relative_to(site), f"导入的不是 venv site-packages 那份：{p}"
+          assert not p.is_relative_to(repo / "src"), f"导入到了仓库里的 src/：{p}"
+
+          wheel = glob.glob("/tmp/wheelhouse/*.whl")[0]
+          tops = sorted({n.split("/")[0] for n in zipfile.ZipFile(wheel).namelist()})
+          print("wheel 顶层条目:", tops)
+          assert "src" in tops, f"wheel 里没有顶层 src/（正是修前那个缺陷）：{tops}"
+          assert "main.py" in tops and "cli.py" in tops, f"入口脚本没进 wheel：{tops}"
+          print("wheel import OK:", p)
+          PY
+
+      # --------------------------------------------------
+      # 黄金基线（P0，AC-2）：在改造前 HEAD 上生成快照并上传 artifact。
+      # 首次 run 时 tests/golden/protocol_algorithm_baseline.json 尚未入库，
+      # 基线比对测试会 skip；取回 artifact 后提交该 JSON，后续 run 即为硬比对。
+      # --------------------------------------------------
+      - name: Generate golden baseline snapshot
+        if: matrix.python-version == '3.11'
+        run: |
+          .venv/bin/python -m tests.golden_baseline generate --out golden-baseline-snapshot.json
+          .venv/bin/python - <<'PY'
+          import json
+          data = json.load(open("golden-baseline-snapshot.json", encoding="utf-8"))
+          print("configs:", len(data["configs"]))
+          print("source_commit:", data["source_commit"])
+          print("versions:", data["versions"])
+          PY
+
+      - name: Upload golden baseline snapshot
+        if: (matrix.python-version == '3.11') && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-baseline-snapshot
+          path: golden-baseline-snapshot.json
+          retention-days: 30
+
+      - name: Upload coverage report
+        if: (matrix.python-version == '3.11') && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-py${{ matrix.python-version }}
+          path: |
+            coverage.xml
+            htmlcov/
+          retention-days: 30
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-py${{ matrix.python-version }}
+          path: junit-report.xml
+          retention-days: 30
+
+  # -------------------------------------------
+  # 汇总报告（必需检查）
+  # -------------------------------------------
+  summary:
+    name: CI Summary
+    needs: [lint, security, test]
+    runs-on: ubuntu-latest
+    if: always()
+    timeout-minutes: 5
+
+    steps:
+      - name: Check job status
+        run: |
+          echo "================================"
+          echo "CI Pipeline Summary"
+          echo "================================"
+          echo "Lint:          ${{ needs.lint.result }}"
+          echo "Security:      ${{ needs.security.result }}"
+          echo "Tests:         ${{ needs.test.result }}"
+          echo "================================"
+
+          if [ "${{ needs.lint.result }}" = "failure" ] || \
+             [ "${{ needs.security.result }}" = "failure" ] || \
+             [ "${{ needs.test.result }}" = "failure" ]; then
+            echo "CI Pipeline FAILED"
+            exit 1
+          else
+            echo "CI Pipeline PASSED"
+          fi
