@@ -3,27 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
 
+# 唯一契约定义在 src.energy.models；这里保留旧导入路径
+# `from src.models.network import EnergyModel`，它指向同一个 ABC 对象。
+from ..energy.models import EnergyModel
 from ..energy.radio_model import FirstOrderRadioModel
 from .base_station import BaseStation
 from .cluster_head import ClusterHead
 from .node import Node, NodeRole
-
-
-@runtime_checkable
-class EnergyModel(Protocol):
-    """能量模型协议"""
-
-    def calc_transmit_energy(self, distance: float, message_size: int) -> float: ...
-
-    def calc_receive_energy(self, message_size: int) -> float: ...
-
-    @property
-    def E_da(self) -> float: ...
 
 
 @dataclass
