@@ -13,6 +13,7 @@
 7. [可视化 (visualization)](#7-可视化-visualization)
 8. [配置管理 (config)](#8-配置管理-config)
 9. [扩展接口](#9-扩展接口)
+10. [已知限制与二阶段](#10-已知限制与二阶段)
 
 ---
 
@@ -227,9 +228,20 @@ Network(
     base_station_pos: Tuple[float, float],          # 基站位置
     energy_model: Optional[EnergyModel] = None,     # 能量模型（默认 FirstOrderRadioModel）
     initial_energy: float = 0.5,                    # 初始能量 (J)
-    seed: Optional[int] = None                      # 随机种子
+    seed: Optional[int] = None,                     # 随机种子
+    *,
+    protocol_resolver: Optional[ProtocolResolver] = None,  # 协议名 -> 协议实例；默认 LEACHRegistry.get
+    rng: Optional[RandomSource] = None               # 注入随机源；与 seed 互斥
 )
 ```
+
+`protocol_resolver` 与 `rng` 是 keyword-only 参数：
+
+- `protocol_resolver` 默认使用 `LEACHRegistry.get`，即每轮 `setup_phase` 都会新建一个协议实例；
+  传入自定义解析器可绕过注册表（返回对象只需实现 `select_cluster_heads(network, **kwargs)`）。
+- `rng` 需要提供 `shuffle` / `random` / `uniform`（见 `src/models/rng.py` 的 `RandomSource`）。
+  `seed` 与 `rng` 同时传入会抛 `ValueError`；不传 `rng` 时默认使用委托全局 `np.random`
+  的 `_GlobalRandomSource`，因此 `Network(seed=...)` 仍会写全局 `np.random`（第一阶段行为等价）。
 
 #### 属性
 
@@ -242,6 +254,7 @@ Network(
 | `base_station` | `BaseStation` | 基站对象 |
 | `nodes` | `List[Node]` | 所有节点列表 |
 | `cluster_heads` | `List[ClusterHead]` | 当前簇头列表 |
+| `rng` | `RandomSource` | 当前使用的随机源（注入的或全局适配器） |
 | `current_round` | `int` | 当前轮数 |
 | `metrics_history` | `List[NetworkMetrics]` | 历史指标 |
 
@@ -528,7 +541,7 @@ adjusted_T = base_T × mobility_penalty
 | 方法 | 参数 | 返回值 | 说明 |
 |------|------|--------|------|
 | `update_positions(network)` | `network: Network` | `None` | 更新移动节点位置 |
-| `predict_next_position(node)` | `node: Node` | `Tuple[float, float]` | 预测下一位置 |
+| `predict_next_position(node, *, rng=None)` | `node: Node, rng: Optional[RandomSource] = None` | `Tuple[float, float]` | 预测下一位置；`rng=None` 时退回全局 `np.random` |
 
 ---
 
@@ -545,6 +558,7 @@ from src.leach.variants import LEACHRegistry
 | 方法 | 参数 | 返回值 | 说明 |
 |------|------|--------|------|
 | `register(name, protocol_class)` | `name: str, protocol_class: Type[LEACHProtocol]` | `None` | 注册新协议 |
+| `create(name, **params)` | `name: str, **params` | `LEACHProtocol` | 按注册名新建协议实例，`params` 传给构造函数；未知协议抛 `ValueError` |
 | `get(name)` | `name: str` | `LEACHProtocol` | 获取协议实例 |
 | `list_protocols()` | - | `List[str]` | 列出所有已注册协议 |
 
@@ -1354,16 +1368,28 @@ from cli import load_config
 config = load_config("config/config.yaml")   # -> dict
 ```
 
-消费方是 `cli.main`：`config["network"]` 直接构造 `Network`，
-`config["energy_model"]` 展开成 `FirstOrderRadioModel(**...)`，
-`config["simulation"]["rounds"]` 与 `config["protocol"]` 传给 `simulate_network`。
+消费方是 `cli.main`，当前实际只消费下面这些键：
+
+| 配置键 | 去向 / 现状 |
+|--------|-------------|
+| `network.*` | 构造 `Network`（`n_nodes` / `area` / `base_station_pos` / `initial_energy`） |
+| `energy_model.*` | 展开成 `FirstOrderRadioModel(**...)` |
+| `simulation.rounds` | 传给 `simulate_network` |
+| `protocol` | 传给 `simulate_network` 的协议名 |
+| 顶层 `seed` | 传给 `Network(seed=...)`；`simulation.seed` **不读取**，`--seed 0` 因 `args.seed or ...` 被当成未提供 |
+| `leach.*` / `leach_c.*` / `leach_ee.*` / `leach_m.*` | **未传入**仿真 |
+| `simulation.data_size` / `ai.*` / `output.*` | **未消费** |
+
+**已知限制（第一阶段按行为等价保留，未修）**：`config/config.yaml` 的 `E_elec` /
+`epsilon_fs` / `E_da` 写成 `50e-9` 这类不带小数点的科学计数法，在 PyYAML 1.1 下会被读成
+字符串；`cli.py` 原样传给 `FirstOrderRadioModel`，默认配置走到仿真会 `TypeError`
+（S-20，留待二阶段 P2-03）。另见本文 §10 与 README「已知限制与二阶段」。
 
 **现状（如实说明）**：这一步**不做 schema 校验** —— 读进来就是 YAML 的字面内容，
-键名写错要到使用时才会以 `KeyError` 暴露。仓库里曾经有一份
-`src/config/validator.py`（`FullConfig` 等），但它从未被任何入口调用，
-且它认的键（`energy` / `visualization`）与**真实配置**（`energy_model` /
-`protocol` / `leach*` / `output`）并不兼容，是一份漂移了的第二真相源，
-已于 2026-10-17 整块删除。给配置加校验是一件独立的事，不要用"再写一份 schema"的方式做。
+键名写错要到使用时才会以 `KeyError` 暴露。仓库早期曾有一份配置校验层（`FullConfig` 等），
+但它从未被任何入口调用，且它认的键（`energy` / `visualization`）与**真实配置**（`energy_model` /
+`protocol` / `leach*` / `output`）并不兼容，是一份漂移了的第二真相源，已于 2026-10-17 整块删除。
+给配置加校验是一件独立的事，不要用"再写一份 schema"的方式做。
 
 #### 示例配置
 
@@ -1395,8 +1421,12 @@ leach:
 output:
   directory: ./results
   save_plots: true
-  save_animation: false
+  save_animation: false   # 遗留字段：当前可视化是静态图表，没有动画实现，也不会被读取
 ```
+
+> 上面的 YAML 只用于说明字段结构，**不要直接拿它跑仿真**：S-20 会让科学计数法参数以
+> 字符串形式传给能量模型；`simulation.seed`、`leach.*`、`simulation.data_size`、`ai.*`、
+> `output.*` 当前也没有接入 CLI。
 
 ---
 
@@ -1478,6 +1508,93 @@ class CustomSelector(AIClusterSelector):
         # 加载实现
         ...
 ```
+
+### 9.4 协议解析器、RNG 注入与 AI 适配器
+
+`Network` 默认在每轮 `setup_phase` 调用 `LEACHRegistry.get(protocol_name)`，即每轮新建一个
+协议实例（S-01，第一阶段按行为等价保留）。`protocol_resolver` 可以替换这条路径，返回对象
+只需实现 `select_cluster_heads(network, **kwargs)`。
+
+`rng` 与 `seed` 互斥，同时传入会抛 `ValueError`。注入随机源时，网络与协议使用同一个
+`rng`，不会触碰全局 `np.random`；不传 `rng` 时默认委托全局 `np.random`（见 §2.4）。
+
+```python
+import numpy as np
+from src.leach import LEACHRegistry
+from src.models.network import Network
+
+def resolver(name):
+    # 每次调用都新建实例；这里可把协议参数传给构造函数
+    return LEACHRegistry.create(name, p=0.05)
+
+network = Network(
+    n_nodes=100,
+    area=(0, 100, 0, 100),
+    base_station_pos=(50, 50),
+    protocol_resolver=resolver,
+    rng=np.random.RandomState(42),   # 与 seed 二选一
+)
+results = network.simulate_network(rounds=100, protocol_name="leach")
+```
+
+#### AI 选择器适配
+
+默认注册表**没有** `leach_ai`，`Network` 的默认协议路径也不导入 `src.ai`。接入 AI 选择器的
+方式是用 `LEACHProtocol` 适配器包装它，再通过 `protocol_resolver`（或临时注册一个协议别名）
+交给 `Network`：
+
+```python
+from src.ai.sklearn_selector import SklearnClusterSelector
+from src.leach.base import LEACHProtocol
+from src.models.network import Network
+
+class AISelectorProtocol(LEACHProtocol):
+    def __init__(self, selector, p=0.05):
+        super().__init__(p=p)
+        self.selector = selector
+
+    def select_cluster_heads(self, network, **kwargs):
+        return self.selector.select_cluster_heads(network, **kwargs)
+
+# 省略 selector 的训练/加载步骤；模型特征宽度需与 select_cluster_heads 的输入一致
+# （AdvancedFeatureExtractor 为 19 维，详见 docs/tutorial.md §5.6）。
+selector = SklearnClusterSelector(estimator="rf", n_estimators=100)
+
+network = Network(
+    n_nodes=100,
+    area=(0, 100, 0, 100),
+    base_station_pos=(50, 50),
+    seed=42,
+    protocol_resolver=lambda name: AISelectorProtocol(selector),
+)
+results = network.simulate_network(rounds=100, protocol_name="my_ai", n_clusters=5)
+```
+
+要点：
+
+- AI 选择器是可选扩展，`src.ai` 依赖（如 PyTorch）缺失时不影响默认协议路径；
+- 适配器调用 `selector.select_cluster_heads`，模型特征宽度必须匹配（19 维）；
+- 若要临时注册别名，`LEACHRegistry.register(name, protocol_class)` 后用
+  `network.simulate_network(..., protocol_name=name)` 即可；注意注册表是进程级状态，
+  测试中应在结束时恢复；
+- `leach_ai` 仍不是默认注册协议，`config/leach_ai.yaml` 直接跑会 `Unknown protocol`（P2-06）。
+
+---
+
+## 10. 已知限制与二阶段
+
+第一阶段是**行为等价重构**，以下现状保留未修，完整二阶段修复清单见
+[README 的「已知限制与二阶段」](../README.md#已知限制与二阶段)：
+
+- **S-20 / P2-03**：`config/config.yaml` 的 `E_elec` / `epsilon_fs` / `E_da` 科学计数法值被
+  PyYAML 1.1 读成字符串，`cli.py` 原样传给 `FirstOrderRadioModel`，默认配置走到仿真会
+  `TypeError`；本轮未修。
+- **CLI 只接通部分配置键**：不读取 `simulation.seed`；`--seed 0` 被 `args.seed or ...` 当成
+  未提供；`leach.*`、`simulation.data_size`、`ai.*`、`output.*` 未传给仿真（S-07 / S-09）。
+- **AI 未默认接入**：`leach_ai` 未注册，AI 选择器需 §9.4 的适配器接入（P2-06）。
+- **行为特征**：默认解析器每轮新建协议实例（S-01）；`Network(seed=...)` 写全局 `np.random`
+  （S-05）；`reset()` 不恢复坐标/随机源（S-04）；空间索引潜在错位（S-11，仅记录）；
+  没有 async 接口（S-19）。
 
 ---
 

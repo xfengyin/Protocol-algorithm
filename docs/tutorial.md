@@ -18,17 +18,17 @@
 
 ### 1.1 项目简介
 
-Protocol-algorithm 是一个面向无线传感器网络（WSN）的高性能仿真平台，专注于 LEACH 及其变体协议的仿真、分析与优化。
+Protocol-algorithm 是一个面向无线传感器网络（WSN）的仿真与实验平台，专注于 LEACH 及其变体协议的仿真、分析与扩展验证。
 
 ### 1.2 核心特性
 
 | 特性 | 说明 |
 |------|------|
 | 多协议支持 | LEACH, LEACH-C, LEACH-EE, LEACH-M |
-| AI 增强 | 基于 ML 的智能簇头选择 |
+| AI 增强 | 基于 ML 的簇头选择器（sklearn / PyTorch，可选依赖；默认未接入仿真） |
 | 高性能 | NumPy 向量化 + KD-Tree 空间索引 |
 | 并行仿真 | 多进程参数扫描与批量实验 |
-| 可扩展 | SPI 插件架构，自定义协议/能量模型 |
+| 可扩展 | 协议注册表 / `protocol_resolver`、能量模型工厂、RNG 注入 |
 | 可观测 | 全链路指标采集 + 可视化图表 |
 
 ### 1.3 项目结构
@@ -40,7 +40,8 @@ protocol-algorithm/
 │   │   ├── node.py              # 节点模型
 │   │   ├── base_station.py      # 基站模型
 │   │   ├── cluster_head.py      # 簇头模型
-│   │   └── network.py           # 网络核心引擎
+│   │   ├── network.py           # 网络核心引擎
+│   │   └── rng.py               # RandomSource 协议与全局 RNG 适配器
 │   ├── leach/                   # 协议实现
 │   │   ├── base.py              # 协议基类
 │   │   ├── classic.py           # 经典 LEACH
@@ -49,8 +50,8 @@ protocol-algorithm/
 │   │   ├── leach_m.py           # LEACH-M
 │   │   └── variants.py          # 协议注册表
 │   ├── energy/                  # 能量模型
-│   │   ├── models.py            # 多种能量模型
-│   │   └── radio_model.py       # 一阶无线电模型
+│   │   ├── models.py            # EnergyModel ABC、4 种能量模型与工厂
+│   │   └── radio_model.py       # 兼容导出（指向同一个 FirstOrderRadioModel）
 │   ├── ai/                      # AI 簇头选择
 │   │   ├── selector.py          # AI 选择器基类
 │   │   ├── sklearn_selector.py  # scikit-learn 实现
@@ -62,16 +63,17 @@ protocol-algorithm/
 │   ├── visualization/           # 可视化
 │   │   ├── metrics_plots.py     # 指标图表
 │   │   └── comparison.py        # 对比图表
-│   │   ├── generator.py         # 数据生成
-│   │   └── sampler.py           # 采样器
+│   └── benchmark.py             # 串行 / 线程 / 进程基准
 ├── config/                      # 配置文件
-│   ├── config.yaml              # 默认配置
-│   └── leach_ai.yaml            # AI 配置
+│   ├── config.yaml              # 默认配置（注意 S-20）
+│   └── leach_ai.yaml            # AI 配置（protocol: leach_ai 未注册）
 ├── examples/                    # 示例代码
 ├── tests/                       # 测试用例
 ├── docs/                        # 文档
 ├── cli.py                       # 命令行工具
-└── main.py                      # 入口脚本
+├── main.py                      # 入口脚本
+├── .github/workflows/ci.yml     # 当前 CI（GitHub Actions，5 个 job）
+└── .gitea/workflows/ci.yml      # 历史 Gitea CI，已不再是验收依据
 ```
 
 ---
@@ -125,7 +127,7 @@ python -c "from src.models.network import Network; print('Installation OK')"
 | torch | PyTorch 簇头选择 | `[ai]` extra，仅 `src/ai/pytorch_selector.py` 用；CI 装 CPU 轮子 |
 | ~~lightgbm / shap~~ | AI 扩展 | **2026-10-15 已从依赖清单删除**：全仓零 import（`shap` 的命中全是 `.shape[..]`，`lightgbm` 只有一处校验字符串） |
 | ~~tqdm~~ | 进度条 | **已删除**：零 import |
-| ~~simpy~~ | 「事件驱动」 | **已删除**：零 import（README 说的「simpy 风格事件队列」指设计风格，用的是自研队列） |
+| ~~simpy~~ | 「事件驱动」 | **已删除**：零 import；仿真按轮执行，不是事件驱动，当前没有事件队列 |
 | ~~jupyter / ipykernel~~ | Notebook | **已删除**：零 import；jupyter 一项就带约 80 个传递依赖，把 CI 安装阶段拖到 20 分钟量级 |
 | pyyaml | 配置文件解析 | 直接依赖 |
 
@@ -218,15 +220,21 @@ for proto, lifetime in comparison['summary']['lifetimes'].items():
 
 ```bash
 # 运行经典 LEACH
-python cli.py --config config/config.yaml --output results/leach/
+python cli.py --rounds 5000 --nodes 100 --output results/leach/
 
 # 指定协议：--protocol 的合法取值是 leach / leach_c / leach_ee / leach_m（下划线形式）
 python cli.py --protocol leach_ee --rounds 5000 --nodes 100
 
 # 不画图，只写 results.json
-python cli.py --config config/config.yaml --rounds 1000 --no-plot
+python cli.py --rounds 1000 --no-plot
 ```
 
+> ⚠️ **已知限制**（第一阶段按行为等价保留，未修）：当前
+> `python cli.py --config config/config.yaml` 会在仿真阶段失败（S-20：能量模型参数被
+> PyYAML 1.1 读成字符串）；`--seed 0` 会被当成未提供；CLI 不读取 `simulation.seed`，
+> 也不把 `leach.*` / `simulation.data_size` 传入仿真。
+> 完整清单见 README 的「已知限制与二阶段」。
+>
 > ⚠️ 不要照抄 `python cli.py --config config/leach_ai.yaml`：该配置里的 `protocol: leach_ai`
 > 没有注册进 `LEACHRegistry`，会抛 `Unknown protocol: leach_ai`。
 > AI 簇头选择的可用入口是 `examples/run_ai_leach.py`（手动逐轮用模型选簇头）。
@@ -322,6 +330,12 @@ protocol: leach         # 协议选择
 leach:
   p: 0.05              # 簇头概率
 ```
+
+> ⚠️ 上面的配置结构只用于说明字段；当前 CLI 只消费 `network`、`energy_model`、
+> `simulation.rounds`、`protocol` 等部分键，`simulation.seed`、`leach.*`、
+> `simulation.data_size` 没有传入仿真。并且 S-20 会让默认配置中的科学计数法参数
+> 以字符串形式传给能量模型，直接用 `--config config/config.yaml` 跑仿真会 `TypeError`。
+> 该问题留待二阶段 P2-03 修复（见 README「已知限制与二阶段」）。
 
 ---
 
@@ -491,10 +505,33 @@ trainer.save('models/ai_selector.pkl')
 selector = SklearnClusterSelector(model_path='models/ai_selector.pkl')
 selector.load()
 
-# 在仿真中使用 AI 选择器
-# 注：需要将 AI 选择器集成到 Network 的 setup_phase 中
+# 6. 通过协议适配器接入仿真（默认不注册 leach_ai，核心也不导入 src.ai）
+from src.leach.base import LEACHProtocol
+from src.models.network import Network
+
+class AISelectorProtocol(LEACHProtocol):
+    def __init__(self, selector, p=0.05):
+        super().__init__(p=p)
+        self.selector = selector
+
+    def select_cluster_heads(self, network, **kwargs):
+        return self.selector.select_cluster_heads(network, **kwargs)
+
+# protocol_resolver 每轮都会调用，返回一个新的协议实例
+network = Network(
+    n_nodes=100,
+    area=(0, 100, 0, 100),
+    base_station_pos=(50, 50),
+    seed=42,
+    protocol_resolver=lambda name: AISelectorProtocol(selector),
+)
+results = network.simulate_network(rounds=100, protocol_name='ai_selector', n_clusters=5)
 ```
 
+> 上面的适配器调用 `select_cluster_heads`，所以模型的特征宽度必须与
+> `AdvancedFeatureExtractor` 的 19 维一致；如果沿用前面 9 维训练集训练的模型，
+> 请按下面的注意选择推理方式。
+>
 > **注意特征宽度必须与模型一致。**
 > 上面 `generate_training_data` 产出的样本是 **9 维**（`Node.get_features` 的 7 维 + 邻居数 +
 > 到基站距离），模型就按 9 维训练；而 `select_cluster_heads` 走的是
@@ -515,22 +552,30 @@ selector.load()
 ```python
 from src.models.network import Network
 from src.visualization.metrics_plots import MetricsPlotter
-from src.visualization.comparison import ProtocolComparator
+from src.visualization.comparison import ComparisonPlotter
 
-# 运行仿真
-network = Network(n_nodes=100, area=(0, 100, 0, 100), base_station_pos=(50, 50), seed=42)
-results = network.simulate_network(rounds=5000, protocol_name='leach')
+# 运行要对比的协议，得到 results 列表
+protocol_names = ['leach', 'leach_c']
+results_list = []
+for name in protocol_names:
+    network = Network(n_nodes=100, area=(0, 100, 0, 100), base_station_pos=(50, 50), seed=42)
+    results_list.append(network.simulate_network(rounds=5000, protocol_name=name))
 
-# 生成所有图表
+# 生成单个结果的指标图
 plotter = MetricsPlotter()
-plotter.plot_all_metrics(results, output_dir='results/plots', show=False)
+plotter.plot_all_metrics(results_list[0], output_dir='results/plots', show=False)
 
-# 生成对比图
-comparator = ProtocolComparator()
-comparator.compare_protocols(
-    {'leach': results_leach, 'leach-c': results_c, 'leach-ee': results_ee},
-    output_dir='results/comparison'
+# 生成多协议对比图；compare_protocols 接收 results 列表与协议名列表
+comparison = ComparisonPlotter()
+comparison.compare_protocols(
+    results_list=results_list,
+    protocol_names=protocol_names,
+    save_path='results/comparison/comparison.png',
+    show=False,
 )
+
+# 也可一次生成对比图 + Markdown 报告
+# comparison.generate_comparison_report(results_list, protocol_names, 'results/comparison')
 ```
 
 ---
@@ -589,7 +634,7 @@ class NetworkOptimized(Network):
 | 能量敏感 | LEACH-EE | 能量均衡最优 |
 | 集中控制 | LEACH-C | 全局优化 |
 | 移动节点 | LEACH-M | 移动性感知 |
-| 极致性能 | AI LEACH | 学习最优策略 |
+| 学习型选择 | AI 选择器（需适配器/`protocol_resolver` 接入） | 默认未注册为协议 |
 
 ### 6.5 并行配置
 

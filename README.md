@@ -1,35 +1,32 @@
-> ⚠️ **已归档 / Archived (2026-11-13)**
-> 本仓库已被取代，只读保留，不再接受 issue/PR。
-> 直接继任：admin/protocol-algorithm-go（当前维护）
-> 当前维护版本：admin/protocol-algorithm-go
-> 取代原因：该实现已由当前维护的 Go 版本取代。
+> ⚠️ **归档记录 / Archived (2026-11-13)**
+> 前身 `admin/LEACH` 已归档；原归档说明称本仓将由 Go 版 `admin/protocol-algorithm-go` 接替。
+> 该 Go 仓库目前在 GitHub 与 Gitea 上均无法找到，因此不再提供链接。
+> 本仓的 GitHub 仓库为 `xfengyin/Protocol-algorithm`，是当前的唯一真相源。
 
-> 前身：admin/LEACH（已归档 2026-11-13）
+> **当前状态（2026-12）**：用户决定继续维护本仓并推进重构。第一阶段是**行为等价重构**
+> （训练/测试/CI/扩展点接缝，见 CHANGELOG），本轮未发版、未打新 tag，包版本号仍为 `1.0.0`。
+> 上面的归档记录仅作历史保留；当前维护状态以本段为准。
 
-# Protocol-algorithm - LEACH协议仿真与AI优化平台
+# Protocol-algorithm - LEACH 协议仿真与扩展实验平台
 
-无线传感器网络（WSN）中 LEACH 协议的仿真与 AI 优化平台。
-
-> **状态：本仓是 Python 原实现，已由 [protocol-algorithm-go](http://<NAS-LAN-IP>:3100/admin/protocol-algorithm-go)（Go 全量重写）接替。**
-> `master` 最后提交是 2026-11-10，之后的提交只有文档与 CODEOWNERS；`src/`、`tests/`、
-> `examples/`、`cli.py`、`main.py` 与对齐基准提交 `1796018`（2026-11-05）逐字节相同。
-> 本仓**不再维护**：要跑仿真、要改算法，请去 Go 版。
->
-> 注意 Gitea 上本仓的 `archived` 标志仍是 `false`——本仓**没有**被归档，能推、能开 PR、
-> 能打 tag，只是没有人在接。把「不再维护」当成「已归档」会让人误以为这里只读。
+无线传感器网络（WSN）中 LEACH 及其变体协议的仿真、分析与扩展实验平台。
 
 ## 功能特性
 
 - **多 LEACH 变体**：经典 LEACH、LEACH-C、LEACH-EE、LEACH-M
-- **真实能量模型**：First Order Radio Model
-- **AI 优化**：sklearn / PyTorch 簇头选择器
-- **事件驱动仿真**：simpy 风格事件队列
+- **能量模型**：默认 `FirstOrderRadioModel`；`Mica2Model` / `RssiBasedModel` /
+  `AdaptiveEnergyModel` 通过 `EnergyModelFactory` 注册，统一契约是 `src/energy/models.py`
+  的 `EnergyModel` ABC
+- **AI 簇头选择器**：sklearn / PyTorch 选择器（PyTorch 为可选依赖）；默认未接入仿真，
+  需通过 `LEACHProtocol` 适配器或 `protocol_resolver` 接入
+- **轮式仿真**：每轮依次执行 setup / steady 阶段；不是事件驱动，没有事件队列
 - **并行实验**：多参数组并行 + 自动汇总
-- **动态可视化**：matplotlib.animation 分簇动画
-- **对比实验**：一键生成多算法对比图
-- **配置驱动**：config.yaml 管理所有参数
+- **静态可视化**：生命周期 / 能耗 / 簇分布 / 多协议对比图（matplotlib，无动画）
+- **配置与 CLI**：`config/*.yaml` 提供参数，但 CLI 只消费其中一部分键（见「已知限制与二阶段」）
 
 ## 项目架构可视化
+
+> 以下图片生成于早期版本，仅作历史参考；若与当前代码不一致，以正文与源码为准。
 
 ### 架构组织图
 
@@ -62,7 +59,8 @@ pip install -e ".[dev]"  # 只加开发工具（pytest / black / isort / mypy）
 > 依赖清单只保留有真实 import 使用者的包（`requirements.txt` 顶部写了判据与删除记录）。
 > `jupyter` / `ipykernel` / `tqdm` / `simpy` / `shap` / `seaborn` / `lightgbm` 于 2026-10-15 删除，
 > 原先的 `.[simulation]` extra 也一并删除（它唯一的成员就是没被 import 的 `simpy`）。
-> 图形/动画/并行仿真所需的库都在基础依赖里（numpy / pandas / matplotlib）。
+> 图形/并行仿真所需的库都在基础依赖里（numpy / pandas / matplotlib / scipy）；
+> 当前没有动画，`matplotlib.animation` 不再使用。
 
 ## 快速开始
 
@@ -99,9 +97,13 @@ print(f"逐轮记录条数: {len(results['total_energy'])}")
 python main.py
 
 # 完整命令行接口在 cli.py：--config --output --protocol --rounds --nodes --seed --no-plot
-python cli.py --config config/config.yaml --output results/leach/
 python cli.py --protocol leach_ee --rounds 5000 --nodes 100   # 协议名用下划线形式
 python cli.py --rounds 1000 --no-plot                        # 不画图，只存 results.json
+
+# 注意：`python cli.py --config config/config.yaml` 当前会在仿真阶段失败
+# （S-20：能量模型参数被 PyYAML 1.1 读成字符串），详见「已知限制与二阶段」；
+# 该问题在第一阶段按行为等价保留，未修复。
+# 另：`--seed 0` 会被当成未提供，CLI 也不读取 `simulation.seed`（见已知限制）。
 
 # 注意 config/leach_ai.yaml 里的 protocol: leach_ai 目前没有注册进 LEACHRegistry，
 # `python cli.py --config config/leach_ai.yaml` 会报 Unknown protocol（可用
@@ -122,7 +124,7 @@ python examples/compare_variants.py --output results/comparison/
 | `run_ai_leach.py` | 369 | 用经典 LEACH 生成训练集 -> 训练 sklearn 选择器 -> 手动逐轮用模型选簇头，并与经典 LEACH 对比（不依赖注册表里存在 AI 协议） |
 | `compare_variants.py` | 387 | 四种变体（LEACH / C / EE / M）多次重复实验 -> 汇总统计、排名、对比图表 |
 | `reproduce.py` | 488 | 复现 Heinzelman 2000 论文：生命周期曲线、能量消耗趋势、簇头概率 p 参数扫描 + Markdown 报告 |
-| `advanced_usage.py` | 608 | 高级用法：并行仿真、参数扫描、自定义协议注册、批量实验、拓扑动画、能量模型调参 |
+| `advanced_usage.py` | 608 | 高级用法：并行仿真、参数扫描、自定义协议注册、批量实验、能量模型调参 |
 
 `examples/` 与 `main.py` / `cli.py` 都在 CI 的 lint（black / isort / flake8）与 mypy 范围内。
 
@@ -132,14 +134,13 @@ python examples/compare_variants.py --output results/comparison/
 Protocol-algorithm/
 ├── src/
 │   ├── leach/          # LEACH 协议变体（classic / c / ee / m + 注册表 LEACHRegistry）
-│   ├── models/         # 数据模型（node / cluster_head / base_station / network）
+│   ├── models/         # 数据模型（node / cluster_head / base_station / network / rng）
 │   ├── energy/         # 能量模型（含 radio_model.py 兼容层）
-│   ├── ai/             # AI 优化（选择器基类 + sklearn / PyTorch 实现 + trainer）
+│   ├── ai/             # AI 簇头选择（选择器基类 + sklearn / PyTorch 实现 + trainer）
 │   ├── simulation/     # 仿真引擎（并行 / 批量 / 参数扫描）
-│   ├── visualization/  # 可视化（指标图 / 对比图 / 动画）
-│   ├── data/           # 训练数据生成与采样
-│   └── config/         # 配置校验（FullConfig.from_yaml；当前 CLI 未使用，见 CONTRIBUTING）
-├── config/             # 运行配置（config.yaml / leach_ai.yaml）
+│   ├── visualization/  # 可视化（指标图 / 对比图，静态图表）
+│   └── benchmark.py    # 串行 / 线程 / 进程三种执行方式的基准
+├── config/             # 运行配置（config.yaml / leach_ai.yaml；见「已知限制与二阶段」）
 ├── examples/           # 5 个可直接运行的示例（见上一节表格）
 ├── tests/              # 单元测试（pytest）
 ├── docs/               # 教程 / 算法说明 / API 参考
@@ -148,7 +149,8 @@ Protocol-algorithm/
 ├── requirements.txt    # CI 安装的依赖清单
 ├── pyproject.toml      # 打包元数据 / extras / black / isort / mypy 配置
 ├── .flake8             # flake8 规则（唯一真相源，CI 与 pre-commit 都读它）
-└── .gitea/workflows/ci.yml  # CI 门禁定义
+├── .github/workflows/ci.yml  # 当前 CI 门禁定义（GitHub Actions，5 个 job）
+└── .gitea/workflows/ci.yml   # 历史 Gitea CI 定义，已不再是验收依据
 ```
 
 ## 算法变体
@@ -160,24 +162,82 @@ Protocol-algorithm/
 | LEACH-EE | 能量均衡分簇 |
 | LEACH-M | 移动节点支持 |
 
-## 与其他类似项目对比
+## 公开扩展点
 
-| 特性 | 本项目 | Slipstream-Max/wsn | Nachi28/WSN_LEACH | Hzz-Git/WSN-Clustering-Benchmark |
-|------|--------|--------------------|--------------------|----------------------------------|
-| 协议变体 | 4种LEACH变体 | 仅经典LEACH | 仅经典LEACH | 多种协议 |
-| AI优化 | sklearn + PyTorch | ❌ | ❌ | 部分支持 |
-| 并行仿真 | 多进程+参数扫描 | ❌ | ❌ | ✅ |
-| 可视化 | 图表+动画+对比图 | 简单拓扑图 | ❌ | 丰富的图表 |
-| 代码质量 | 生产级架构 | 教学演示 | 原型级别 | 科研级 |
-| 配置驱动 | YAML配置 | ❌ | ❌ | ✅ |
-| 项目规模 | 企业级 | 小型 | 小型 | 中大型 |
+- **协议**：继承 `LEACHProtocol` 实现 `select_cluster_heads`；用
+  `LEACHRegistry.register(name, cls)` 注册，或通过 `Network(..., protocol_resolver=...)`
+  传入自己的解析器（每轮调用，返回协议实例）。`LEACHRegistry.create(name, **params)`
+  按注册名新建实例，未知协议抛 `ValueError`。
+- **能量模型**：实现 `src/energy/models.py` 的 `EnergyModel` ABC，再用
+  `EnergyModelFactory.register(name, cls)` 注册；工厂提供 `create` / `list_models`。
+- **随机源**：`Network` 的 keyword-only 参数 `rng`（需提供 `shuffle` / `random` /
+  `uniform`，如 `np.random.RandomState`）。`seed` 与 `rng` 互斥，同时传入抛 `ValueError`；
+  不传 `rng` 时默认委托全局 `np.random`（`_GlobalRandomSource`）。
+- **默认协议解析**：不传 `protocol_resolver` 时使用 `LEACHRegistry.get`，
+  每轮 `setup_phase` 都会新建一个协议实例（第一阶段按行为等价保留）。
+- **AI 选择器**：默认注册表**没有** `leach_ai`，默认仿真路径也**不导入** `src/ai`。
+  接入方式是用 `LEACHProtocol` 适配器包装 `AIClusterSelector`，再通过临时注册别名或
+  `protocol_resolver` 使用；完整示例见 `docs/api_reference.md` §9.4。
 
-### 本项目核心优势
+```python
+import numpy as np
+from src.leach.base import LEACHProtocol
+from src.models.network import Network
 
-1. **生产级架构**：遵循SOLID原则，分层清晰，支持插件化扩展
-2. **多协议+AI**：完整协议仿真与机器学习优化的深度融合
-3. **高效仿真**：多进程并行 + 参数扫描，适合批量实验
-4. **丰富可视化**：网络拓扑动画、性能指标图、算法对比图
+
+class MyProtocol(LEACHProtocol):
+    def select_cluster_heads(self, network, **kwargs):
+        ...
+
+
+network = Network(
+    n_nodes=100,
+    area=(0, 100, 0, 100),
+    base_station_pos=(50, 50),
+    protocol_resolver=lambda name: MyProtocol(),  # 每轮调用，返回协议实例
+    rng=np.random.RandomState(42),                # 与 seed 互斥
+)
+```
+
+## 已知限制与二阶段
+
+第一阶段的目标是**行为等价**，以下已知问题按现状保留、**未修复**：
+
+- **S-20 / P2-03（配置默认路径失败）**：`config/config.yaml` 里的 `E_elec`、`epsilon_fs`、
+  `E_da`（如 `50e-9`）会被 PyYAML 1.1 加载成字符串；`cli.py` 原样传给
+  `FirstOrderRadioModel`，用默认配置走到仿真会抛 `TypeError`。二阶段随 P2-03 一起修。
+- **CLI/config 只接通一部分**：`--seed 0` 被写成「未提供」；`simulation.seed` 不被读取；
+  `leach.*`、`simulation.data_size`、`ai` 等配置键没有传入仿真（S-07 / S-09）。
+- **`leach_ai` 未注册**：`config/leach_ai.yaml` 的 `protocol: leach_ai` 会报
+  `Unknown protocol`；AI 只能按上面的适配器方式接入（P2-06）。
+- **历史行为特征**：默认解析器每轮新建协议实例（S-01）；`Network(seed=...)` 写全局
+  `np.random`（S-05）；`reset()` 不恢复节点坐标/随机源（S-04）；空间索引存在潜在映射
+  错位（S-11，仅记录）；没有 async 执行路径（S-19）。
+
+二阶段修复清单（重构 ADR §6，本文给出完整摘要）：
+
+| 编号 | 内容 |
+|------|------|
+| P2-01 | 协议生命周期：协议实例复用、`current_round` 递增、LEACH-M 状态跨轮保持 |
+| P2-02 | RNG 归属：去掉 `Network(seed)` 全局副作用、默认独立 RNG、`reset()` 恢复随机源与坐标 |
+| P2-03 | config/CLI：读取 `simulation.seed`、修复 `--seed 0`、接通 `leach.*`/`data_size`，修复 S-20 |
+| P2-04 | LEACH-M：`reset()`、移动状态与预测 RNG、位置恢复 |
+| P2-05 | 空间索引：修正索引映射、死亡/重生时失效与重建 |
+| P2-06 | AI 接入：别名协议/配置、默认注册策略与可选依赖策略 |
+| P2-07 | 注册表：实例级/线程安全注册、注销、类型校验 |
+| P2-08 | 消除 `models` 对 `leach` 的默认导入依赖（移到组合根/中性解析接口） |
+| P2-09 | 统一/精简 `EnergyModel` 兼容别名与旧协议使用方 |
+| P2-10 | 示例改用注入 RNG、文档二次校准 |
+| P2-11 | 协议注册参数与 `protocol_resolver` 接入 `SimulationConfig`/`ParallelSimulationEngine` |
+| P2-12 | 性能/异步评估（当前无 async） |
+
+> P2-01 可能改变「每轮新建协议实例」带来的数值结果；是否接受结果变化需要在二阶段单独确认。
+
+## 功能与定位摘要
+
+本仓库聚焦 LEACH 及其变体的可复现仿真、静态图表输出，以及协议 / 能量模型 / 随机源的
+扩展接缝验证；不宣称「生产级」「企业级」或插件化平台能力。当前能力边界以上述功能特性和
+已知限制为准。
 
 ## 可借鉴的开源项目
 
@@ -208,12 +268,13 @@ Protocol-algorithm/
 ### 3. WSN-Scheduling-with-Reinforcement-Learning
 **GitHub**: https://github.com/AliAmini93/WSN-Scheduling-with-Reinforcement-Learning
 
-**借鉴内容**:
+**借鉴内容（仅列为未来方向，当前未实现）**:
 - DQN强化学习算法思想
 - Stable Baselines3集成
 - 智能调度优化策略
 
-**集成方式**: 在 `src/ai/` 目录预留了强化学习接口，便于未来扩展
+**集成方式**: **未集成**。当前 `src/ai/` 不包含强化学习接口，也没有 DQN/PPO 实现；
+强化学习只出现在下面的「未来扩展方向」清单中。
 
 ### 4. 其他项目借鉴
 
@@ -256,21 +317,26 @@ plotter.plot_network_lifetime(results)
 
 ## 质量门禁（CI）
 
-`.gitea/workflows/ci.yml` 里每个检查都是硬门禁：**能红也能绿**。判据与负对照（证明这个检查
-自己会报错，而不是永远沉默）都写在 workflow 里：
+当前 CI 的真相源是 GitHub Actions：`.github/workflows/ci.yml`。仓库里仍保留
+`.gitea/workflows/ci.yml`，但它已不是验收依据，不代表 Gitea CI 仍在运行。
+CI 共 5 个 job：`Code Quality Check`、`Security Scan`、`Test (Python 3.11)`、
+`Test (Python 3.12)`、`CI Summary`。每个检查都按「能红也能绿」设计，并带负对照：
 
 | 检查 | 判据 | 负对照 |
 |------|------|--------|
-| black / isort / flake8 | `src/ tests/ examples/ main.py cli.py __init__.py` 全部无差异；规则只有 `.flake8` 一份 | —— （格式门禁靠 diff 自证） |
-| mypy | 上述范围 **0 错误**（改前是 `continue-on-error: true` + 41 个存量错误） | 植入必然出错的类型赋值，断言 mypy 非零退出 |
+| black / isort / flake8 | `src/ tests/ examples/ main.py cli.py __init__.py` 全部无差异；规则只有 `.flake8` 一份 | 格式门禁靠 diff 自证 |
+| mypy | 上述范围 **0 错误** | 植入必然出错的类型赋值，断言 mypy 非零退出 |
 | bandit | `src/` 上 `--severity-level=medium --confidence-level=medium` 无未登记告警 | 植入 `eval()` / `shell=True`，断言非零退出 |
-| pip-audit | 审计 CI 真正装上的依赖集，无未登记漏洞（登记用 `--ignore-vuln <ID>`） | 审计 `pyyaml==5.3.1`，断言非零退出 |
-| pytest | Python 3.11 / 3.12 两个矩阵腿全绿 | —— （49 个用例本身就带断言） |
-| 覆盖率 | `--cov-fail-under=44`：存量实测 1930 行覆盖 858 行 = 44.46%，阈值取 floor 值 | 单跑一个测试文件 + 阈值 90，断言因「覆盖率未达标」而失败 |
+| pip-audit | 审计 CI 实际安装的依赖集，无未登记漏洞 | 审计 `pyyaml==5.3.1`，断言非零退出 |
+| pytest | Python 3.11 / 3.12 两个矩阵腿全绿；当前 **204 个测试** | 测试断言；Python 3.11 腿另做覆盖率与打包校验 |
+| 覆盖率 | `--cov-fail-under=44`；当前约 **73.62%**（最近一次 master 运行） | 单跑一个测试文件 + 阈值 90，断言因「覆盖率未达标」而失败 |
+| 黄金基线 | `tests/golden/protocol_algorithm_baseline.json`：4 协议 × seed{42, 0} × n=60 × 30 轮（8 组配置），由 `tests/test_golden_baseline.py` 比对 | `test_compare_negative_control` 验证改动结果会被基线检查发现 |
+| CI Summary | 汇总 Code Quality Check / Security Scan / Test 两个矩阵腿；任一失败则整个 run 失败 | —— |
 
-覆盖率是**棘轮**（ratchet）：44% 是当前存量的地板，不是达标线 —— 新增未测代码会让 job 变红，
-要加功能就得同时加测试。`data/`、`visualization/` 目前几乎无测试覆盖，
-抬高阈值需要先补测试（见 CONTRIBUTING 的「覆盖率要求」）。
+覆盖率的 44% 是当前的地板，不是达标线：只有覆盖率跌破 44% 才会让 job 变红；
+当前实测约 73.62%，高于地板，但新增未测代码会持续消耗余量。抬高阈值需先补测试。
+Python 3.11 腿会生成并上传覆盖率报告与黄金基线产物，并校验构建出的 wheel 可在非仓库目录导入；
+Python 3.12 腿只跑测试（无覆盖率）。
 
 ## License
 

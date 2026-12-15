@@ -2,6 +2,61 @@
 
 ## [Unreleased]
 
+### 2026-12 第一阶段：行为等价架构重构
+
+本轮是**行为等价重构**：保留既有协议、默认路径的算法与固定种子数值结果，本轮未发版、
+未打新 tag（仓库既有的历史 tag 未动），包版本号仍为 `1.0.0`，未新增运行依赖。
+已知缺陷按现状保留，二阶段清单见 README「已知限制与二阶段」。
+
+#### Added
+- **CI 迁移与黄金基线**：CI 真相源迁到 GitHub Actions（`.github/workflows/ci.yml`，5 个 job：
+  Code Quality Check、Security Scan、Test (Python 3.11)、Test (Python 3.12)、CI Summary）；
+  旧 `.gitea/workflows/ci.yml` 保留但不再是验收依据。新增
+  `tests/golden/protocol_algorithm_baseline.json`（4 协议 × seed{42, 0} × n=60 × 30 轮，
+  共 8 组配置）与 `tests/test_golden_baseline.py`（含 `test_compare_negative_control`），
+  Python 3.11 腿生成并上传基线快照。
+- **公开契约与边界测试**：`tests/test_public_contract.py`、`tests/test_module_boundaries.py`、
+  `tests/test_cli_config_characterization.py`、`tests/test_examples_wiring.py` 等锁定导入路径、
+  模块依赖方向、CLI/config 现状与示例入口。
+- **`EnergyModel` 契约测试**：`tests/test_energy_model_contract.py`；统一契约是
+  `src/energy/models.py` 的 `EnergyModel` ABC，`src/energy/radio_model.py` 仅作兼容导出。
+- **协议注册/解析测试**：`tests/test_protocol_registration.py` 锁定默认 8 个协议别名、
+  `LEACHRegistry.create(name, **params)`、未知协议 `ValueError` 与每轮新建实例的现状。
+- **RNG 注入测试**：`tests/test_rng_injection.py` 锁定 `seed` 与 `rng` 互斥（`ValueError`）、
+  注入随机源不触碰全局随机状态；4 种协议各 30 轮下注入 `RandomState(42)` 与 `seed=42`
+  结果逐值等价。
+- **扩展点与 AI 适配验证**：`tests/test_extension_points.py` 用 fake protocol、
+  fake energy model、fake `RandomSource` 验证无需改核心即可扩展；用 `LEACHProtocol`
+  适配器包装 `AIClusterSelector`，验证「临时注册别名」和 `protocol_resolver` 两条接入路径；
+  验证默认仿真路径不导入 `src.ai`、默认注册表没有 `leach_ai`。
+
+#### Changed
+- **`EnergyModel` 统一**：能量模型统一以 `src/energy/models.py` 的 ABC 为唯一契约，
+  工厂注册 `first_order` / `mica2` / `rssi` / `adaptive`；兼容导入路径保留。
+- **协议注册解耦**：`Network` 新增 keyword-only `protocol_resolver`（默认
+  `LEACHRegistry.get`，每轮返回协议实例）；`LEACHRegistry` 新增 `create`；
+  保留 E1 的延迟导入边界，默认协议路径不加载 `src.ai`。
+- **RNG 注入**：`Network` 新增 keyword-only `rng`（`shuffle` / `random` / `uniform`）；
+  `seed` 与 `rng` 互斥，同时传入抛 `ValueError`；不传 `rng` 时默认委托全局 `np.random`。
+- **测试与覆盖率**：当前 204 个用例；最近一次 master 运行的覆盖率约 73.62%，
+  `--cov-fail-under=44` 门禁仍生效（44 是地板，不是达标线）。
+
+#### Docs
+- 对齐 README、CHANGELOG、`docs/tutorial.md`、`docs/api_reference.md`、`docs/algorithm.md`：
+  移除 simpy 事件驱动、`matplotlib.animation` 动画、不存在的 `src/data/` 与 `src/config/`、
+  不存在的 `ProtocolComparator`、未实现的强化学习接口等过时宣称；补齐公开扩展点、
+  CI 现状、黄金基线、测试/覆盖率现状，以及 S-20/P2-03 等已知限制与二阶段清单。
+
+#### Known Issues (2026-12 登记，本轮未修)
+- `config/config.yaml` 的 `E_elec` / `epsilon_fs` / `E_da` 科学计数法被 PyYAML 1.1 读成字符串，
+  用默认配置跑仿真会 `TypeError`（S-20，留待 P2-03）。
+- CLI 不读取 `simulation.seed`、`--seed 0` 被当成未提供，`leach.*` / `simulation.data_size`
+  等未传入仿真（S-07 / S-09，留待 P2-03）。
+- `config/leach_ai.yaml` 的 `protocol: leach_ai` 未注册，AI 选择器需适配器接入（P2-06）。
+- 默认解析器每轮新建协议实例（S-01）、`Network(seed)` 写全局 `np.random`（S-05）、
+  `reset()` 不恢复坐标/随机源（S-04）、空间索引潜在错位（S-11，仅记录）、无 async（S-19），
+  均按行为等价保留。
+
 ### Added
 - `src/benchmark.py`: serial vs thread-pool vs process-pool timing over the same simulation config
   (merged from the former LEACH repository, adapted to this API; no baked-in numbers).
