@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List
 
-import numpy as np
-
 from ..models.cluster_head import ClusterHead
 from .base import LEACHProtocol
 
@@ -48,7 +46,7 @@ class ClassicLEACH(LEACHProtocol):
 
         # 打乱顺序以保证公平性
         nodes = network.alive_nodes.copy()
-        np.random.shuffle(nodes)
+        network.rng.shuffle(nodes)
 
         for node in nodes:
             if cluster_id >= n_clusters:
@@ -58,7 +56,7 @@ class ClassicLEACH(LEACHProtocol):
             threshold = self.get_threshold(self.current_round)
 
             # 生成随机数
-            r = np.random.random()
+            r = network.rng.random()
 
             if r < threshold:
                 # 成为簇头
