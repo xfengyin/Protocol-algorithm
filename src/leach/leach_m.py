@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, List
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import numpy as np
 
@@ -12,6 +12,7 @@ from .base import LEACHProtocol
 if TYPE_CHECKING:
     from ..models.network import Network
     from ..models.node import Node
+    from ..models.rng import RandomSource
 
 
 class LEACHM(LEACHProtocol):
@@ -51,11 +52,11 @@ class LEACHM(LEACHProtocol):
             self.previous_positions[node.id] = (node.x, node.y)
 
             # 随机速度
-            speed = np.random.uniform(*self.speed_range)
+            speed = network.rng.uniform(*self.speed_range)
             self.node_speeds[node.id] = speed
 
             # 随机方向
-            angle = np.random.uniform(0, 2 * np.pi)
+            angle = network.rng.uniform(0, 2 * np.pi)
 
             # 更新位置
             dx = speed * np.cos(angle)
@@ -66,12 +67,13 @@ class LEACHM(LEACHProtocol):
             node.x = np.clip(node.x + dx, x_min, x_max)
             node.y = np.clip(node.y + dy, y_min, y_max)
 
-    def predict_next_position(self, node: "Node") -> tuple:
+    def predict_next_position(self, node: "Node", *, rng: Optional["RandomSource"] = None) -> tuple:
         """
         预测节点下一位置
 
         Args:
             node: 节点
+            rng: 随机源；为 None 时退回全局 np.random
 
         Returns:
             预测位置 (x, y)
@@ -79,7 +81,7 @@ class LEACHM(LEACHProtocol):
         prev_pos = self.previous_positions.get(node.id, (node.x, node.y))
         speed = self.node_speeds.get(node.id, 0)
 
-        angle = np.random.uniform(0, 2 * np.pi)
+        angle = rng.uniform(0, 2 * np.pi) if rng is not None else np.random.uniform(0, 2 * np.pi)
         dx = speed * np.cos(angle)
         dy = speed * np.sin(angle)
 
@@ -106,7 +108,7 @@ class LEACHM(LEACHProtocol):
         cluster_heads = []
 
         nodes = alive_nodes.copy()
-        np.random.shuffle(nodes)
+        network.rng.shuffle(nodes)
 
         for node in nodes:
             if cluster_id >= n_clusters:
@@ -118,7 +120,7 @@ class LEACHM(LEACHProtocol):
 
             threshold = self.get_threshold(self.current_round) * mobility_penalty
 
-            r = np.random.random()
+            r = network.rng.random()
 
             if r < threshold:
                 node.become_cluster_head(cluster_id)

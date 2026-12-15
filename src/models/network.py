@@ -15,6 +15,7 @@ from ..energy.radio_model import FirstOrderRadioModel
 from .base_station import BaseStation
 from .cluster_head import ClusterHead
 from .node import Node, NodeRole
+from .rng import RandomSource, _GlobalRandomSource
 
 
 class _ProtocolLike(Protocol):
@@ -66,6 +67,7 @@ class Network:
         seed: Optional[int] = None,
         *,
         protocol_resolver: Optional[ProtocolResolver] = None,
+        rng: Optional[RandomSource] = None,
     ):
         """
         初始化网络
@@ -78,11 +80,16 @@ class Network:
             initial_energy: 初始能量 (J)
             seed: 随机种子
             protocol_resolver: 协议名到协议实例的解析器；默认解析注册表中的协议
+            rng: 随机源；与 seed 互斥，默认使用全局 np.random 适配器
         """
+        if seed is not None and rng is not None:
+            raise ValueError("seed and rng are mutually exclusive")
+
         self.n_nodes = n_nodes
         self.area = area
         self.initial_energy = initial_energy
         self.energy_model = energy_model or FirstOrderRadioModel()
+        self.rng: RandomSource = rng if rng is not None else _GlobalRandomSource()
 
         if seed is not None:
             np.random.seed(seed)
@@ -116,8 +123,8 @@ class Network:
 
         nodes = []
         for i in range(self.n_nodes):
-            x = np.random.uniform(x_min, x_max)
-            y = np.random.uniform(y_min, y_max)
+            x = self.rng.uniform(x_min, x_max)
+            y = self.rng.uniform(y_min, y_max)
             node = Node(
                 id=i, x=x, y=y, initial_energy=self.initial_energy, energy=self.initial_energy
             )

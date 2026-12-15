@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List
 
-import numpy as np
-
 from ..models.cluster_head import ClusterHead
 from .base import LEACHProtocol
 
@@ -63,7 +61,7 @@ class LEACHEE(LEACHProtocol):
         cluster_heads = []
 
         nodes = alive_nodes.copy()
-        np.random.shuffle(nodes)
+        network.rng.shuffle(nodes)
 
         for node in nodes:
             if cluster_id >= n_clusters:
@@ -87,7 +85,7 @@ class LEACHEE(LEACHProtocol):
             # 综合阈值
             adjusted_threshold = base_threshold * energy_factor * density_factor
 
-            r = np.random.random()
+            r = network.rng.random()
 
             if r < adjusted_threshold:
                 node.become_cluster_head(cluster_id)
