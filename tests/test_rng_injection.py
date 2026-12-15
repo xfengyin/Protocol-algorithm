@@ -350,6 +350,7 @@ def test_predict_next_position_uses_injected_rng_without_touching_global() -> No
 
 
 def test_predict_next_position_rng_is_keyword_only() -> None:
+    protocol, node = _motion_protocol_and_node()
     parameter = inspect.signature(LEACHM.predict_next_position).parameters["rng"]
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
     assert parameter.default is None
