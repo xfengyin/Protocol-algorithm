@@ -102,11 +102,13 @@ def test_config_yaml_is_loadable_and_keeps_current_keys() -> None:
     assert network["initial_energy"] == 0.5
 
     energy_model = config["energy_model"]
-    assert energy_model["E_elec"] == 50e-9
-    assert energy_model["epsilon_fs"] == 10e-12
+    # 当前事实：PyYAML 按 YAML 1.1 解析，不带小数点的科学计数法会变成字符串，
+    # 而 cli.py 把它们原样传给 FirstOrderRadioModel；后续修复时同步更新此断言。
+    assert energy_model["E_elec"] == "50e-9"
+    assert energy_model["epsilon_fs"] == "10e-12"
     assert energy_model["epsilon_mp"] == 0.0013e-12
     assert energy_model["d_threshold"] == 87.0
-    assert energy_model["E_da"] == 5e-9
+    assert energy_model["E_da"] == "5e-9"
 
     simulation = config["simulation"]
     assert simulation["rounds"] == 5000
