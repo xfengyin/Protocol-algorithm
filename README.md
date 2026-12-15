@@ -1,10 +1,10 @@
 > ⚠️ **归档记录 / Archived (2026-11-13)**
-> 前身 `admin/LEACH` 已归档；原归档说明称本仓将由 Go 版 `admin/protocol-algorithm-go` 接替。
+> 前身 `xfengyin/LEACH` 在 GitHub 上已归档（原说明中写作 `admin/LEACH`）；原归档说明称本仓将由 Go 版 `admin/protocol-algorithm-go` 接替。
 > 该 Go 仓库目前在 GitHub 与 Gitea 上均无法找到，因此不再提供链接。
 > 本仓的 GitHub 仓库为 `xfengyin/Protocol-algorithm`，是当前的唯一真相源。
 
 > **当前状态（2026-12）**：用户决定继续维护本仓并推进重构。第一阶段是**行为等价重构**
-> （训练/测试/CI/扩展点接缝，见 CHANGELOG），本轮未发版、未打新 tag，包版本号仍为 `1.0.0`。
+> （测试与契约固化、CI 迁移、能量模型统一、协议注册解耦、RNG 注入、扩展点验证与文档对齐，见 CHANGELOG），本轮未发版、未打新 tag，包版本号仍为 `1.0.0`。
 > 上面的归档记录仅作历史保留；当前维护状态以本段为准。
 
 # Protocol-algorithm - LEACH 协议仿真与扩展实验平台
@@ -214,7 +214,7 @@ network = Network(
   `np.random`（S-05）；`reset()` 不恢复节点坐标/随机源（S-04）；空间索引存在潜在映射
   错位（S-11，仅记录）；没有 async 执行路径（S-19）。
 
-二阶段修复清单（重构 ADR §6，本文给出完整摘要）：
+二阶段修复清单：
 
 | 编号 | 内容 |
 |------|------|

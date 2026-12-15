@@ -480,35 +480,67 @@ network = Network(
 ### 5.6 场景 6：AI 增强簇头选择
 
 ```python
-from src.models.network import Network
+import numpy as np
+from src.ai.feature_engineering import AdvancedFeatureExtractor
 from src.ai.trainer import AITrainer
 from src.ai.sklearn_selector import SklearnClusterSelector
-from examples.run_ai_leach import generate_training_data
+from src.leach.base import LEACHProtocol
+from src.models.network import Network
 
-# 1. 生成训练数据（用传统 LEACH 仿真打标签 —— 真实实现就在这个函数里）
-X, y = generate_training_data(n_nodes=100, training_rounds=500, seed=42)
+def generate_training_data_19d(n_nodes=100, training_rounds=300, seed=42):
+    """用与 select_cluster_heads 完全同源的特征构造训练集。"""
+    network = Network(
+        n_nodes=n_nodes,
+        area=(0, 100, 0, 100),
+        base_station_pos=(50, 50),
+        initial_energy=0.5,
+        seed=seed,
+    )
+    X_list, y_list = [], []
+    for _ in range(training_rounds):
+        # 每轮先用经典 LEACH 选出簇头；setup_phase 内部会 reset_nodes 并使空间索引失效
+        cluster_heads = network.setup_phase('leach')
+        alive = network.alive_nodes
+        if not alive:
+            break
+
+        # 与 AIClusterSelector._extract_features 相同：19 维 + 逐批 zscore 归一化
+        extractor = AdvancedFeatureExtractor(network)
+        features = extractor.normalize_features(
+            extractor.extract_batch(alive), method='zscore'
+        )
+        ch_ids = {ch.node.id for ch in cluster_heads}
+        labels = np.array([1 if node.id in ch_ids else 0 for node in alive])
+
+        X_list.append(features)
+        y_list.append(labels)
+
+        network.steady_phase()
+        network.current_round += 1
+
+    return np.vstack(X_list), np.concatenate(y_list)
+
+# 1. 生成 19 维训练数据
+X, y = generate_training_data_19d(n_nodes=100, training_rounds=300, seed=42)
 
 # 2. 划分并训练
 trainer = AITrainer(model_type='sklearn', n_estimators=100)
 X_train, X_test, y_train, y_test = trainer.prepare_data(X, y, test_size=0.2, random_state=42)
 trainer.train(X_train, y_train)
 
-# 3. 评估模型
+# 3. 评估模型（evaluate 返回 accuracy / precision / recall / f1）
 metrics = trainer.evaluate(X_test, y_test)
 print(f"Accuracy: {metrics['accuracy']:.3f}")
-print(f"F1 Score: {metrics['f1_score']:.3f}")
+print(f"F1 Score: {metrics['f1']:.3f}")
 
 # 4. 保存模型
 trainer.save('models/ai_selector.pkl')
 
-# 5. 使用训练好的模型进行仿真
+# 5. 用同一模型做推理
 selector = SklearnClusterSelector(model_path='models/ai_selector.pkl')
 selector.load()
 
 # 6. 通过协议适配器接入仿真（默认不注册 leach_ai，核心也不导入 src.ai）
-from src.leach.base import LEACHProtocol
-from src.models.network import Network
-
 class AISelectorProtocol(LEACHProtocol):
     def __init__(self, selector, p=0.05):
         super().__init__(p=p)
@@ -528,21 +560,14 @@ network = Network(
 results = network.simulate_network(rounds=100, protocol_name='ai_selector', n_clusters=5)
 ```
 
-> 上面的适配器调用 `select_cluster_heads`，所以模型的特征宽度必须与
-> `AdvancedFeatureExtractor` 的 19 维一致；如果沿用前面 9 维训练集训练的模型，
-> 请按下面的注意选择推理方式。
+> `select_cluster_heads` 内部通过 `AdvancedFeatureExtractor` 提取 **19 维**特征，并对每个
+> 批次做 zscore 归一化；所以训练集必须用同一提取器构造（上面的
+> `generate_training_data_19d` 就是这样做）。如果沿用 `examples/run_ai_leach.py` 的 9 维
+> `generate_training_data`，再把该模型交给适配器，会报
+> `X has 19 features ... expecting 9 features`。
 >
-> **注意特征宽度必须与模型一致。**
-> 上面 `generate_training_data` 产出的样本是 **9 维**（`Node.get_features` 的 7 维 + 邻居数 +
-> 到基站距离），模型就按 9 维训练；而 `select_cluster_heads` 走的是
-> `AdvancedFeatureExtractor` 的 **19 维**特征，把 9 维模型交给它会报
-> `X has 19 features, but ... is expecting 9 features`。
->
-> 两条能跑通的路：
-> 1. 训练时就用 19 维特征：`X = selector._extract_features(network)`（与
->    `select_cluster_heads` 完全同源），再 `selector.train(X, y)`；
-> 2. 训练时用 9 维，推理时也自己拼 9 维向量并调用 `selector.predict(X)`，
->    不要走 `select_cluster_heads`。
+> 如果确实想用 9 维特征训练，推理时也要自己拼 9 维向量并调用 `selector.predict(X)`，
+> 不要走 `select_cluster_heads`。
 >
 > `explain_prediction` 会按模型的实际宽度选特征，宽度既不是 7 也不是 19 时直接报错
 > 说明原因，不会把一个宽度不对的向量丢给模型。
@@ -603,16 +628,27 @@ network.steady_phase_original()  # 逐节点计算，慢但易调试
 
 ```python
 # 减少能量历史记录
+from src.models.network import Network, NetworkMetrics
+
 class NetworkOptimized(Network):
     def _collect_metrics(self):
-        # 只保留关键指标，不存储完整能量历史
+        # NetworkMetrics 的必填字段都要给出；这里只计算轻量的能量均值/标准差，
+        # 不保留完整能量历史
+        energies = [n.energy for n in self.alive_nodes]
+        average_energy = sum(energies) / len(energies) if energies else 0.0
+        energy_std = (
+            (sum((e - average_energy) ** 2 for e in energies) / len(energies)) ** 0.5
+            if energies
+            else 0.0
+        )
         return NetworkMetrics(
             round_number=self.current_round,
             alive_nodes=len(self.alive_nodes),
             dead_nodes=len(self.dead_nodes),
             n_cluster_heads=len(self.cluster_heads),
             total_energy=self.total_energy,
-            # 省略 energy_std 等耗时计算
+            average_energy=average_energy,
+            energy_std=energy_std,
         )
 ```
 
@@ -727,6 +763,9 @@ A: 用传统 LEACH 仿真跑出「这一轮该选谁当簇头」的标注，再�
 from examples.run_ai_leach import generate_training_data
 X, y = generate_training_data(n_nodes=100, training_rounds=500, seed=42)
 ```
+
+注意：`generate_training_data` 产出的是 **9 维**特征（配合手动 `selector.predict(X)` 使用）；
+若要走适配器 / `select_cluster_heads`，请按 §5.6 用 `AdvancedFeatureExtractor` 的 19 维特征训练。
 
 **Q: sklearn 和 PyTorch 该选哪个？**
 

@@ -1556,9 +1556,11 @@ class AISelectorProtocol(LEACHProtocol):
     def select_cluster_heads(self, network, **kwargs):
         return self.selector.select_cluster_heads(network, **kwargs)
 
-# 省略 selector 的训练/加载步骤；模型特征宽度需与 select_cluster_heads 的输入一致
-# （AdvancedFeatureExtractor 为 19 维，详见 docs/tutorial.md §5.6）。
-selector = SklearnClusterSelector(estimator="rf", n_estimators=100)
+# 特征宽度需与 select_cluster_heads 的输入一致（AdvancedFeatureExtractor 为 19 维）。
+# 这里直接加载 docs/tutorial.md §5.6 保存的模型；若文件不存在，load() 不会报错，
+# selector 仍是未训练状态，predict() 只会返回均匀分数。
+selector = SklearnClusterSelector(model_path="models/ai_selector.pkl")
+selector.load()
 
 network = Network(
     n_nodes=100,
