@@ -105,8 +105,23 @@ def test_factory_still_rejects_non_abc_subclasses_and_unknown_models(
     assert "duck_model" not in EnergyModelFactory.list_models()
 
 
-def test_network_accepts_duck_typed_energy_model_without_runtime_check() -> None:
+def test_network_accepts_duck_typed_energy_model_without_runtime_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.leach import LEACHProtocol, LEACHRegistry
+    from src.models.cluster_head import ClusterHead
     from src.models.network import Network
+
+    class _OneClusterProtocol(LEACHProtocol):
+        """确定性选出一个簇头，保证稳定阶段真正调用能量模型。"""
+
+        def select_cluster_heads(self, network: Any, **kwargs: Any) -> list[Any]:
+            node = network.alive_nodes[0]
+            node.become_cluster_head(0)
+            return [ClusterHead(node=node, cluster_id=0)]
+
+    monkeypatch.setattr(LEACHRegistry, "_protocols", dict(LEACHRegistry._protocols))
+    LEACHRegistry.register("duck_fake", _OneClusterProtocol)
 
     duck: Any = _DuckEnergyModel()
     assert not isinstance(duck, LegacyEnergyModel)
@@ -114,9 +129,10 @@ def test_network_accepts_duck_typed_energy_model_without_runtime_check() -> None
     network = Network(3, (0, 10, 0, 10), (5, 5), energy_model=duck, seed=7)
     assert network.energy_model is duck
 
-    metrics = network.simulate_round("leach")
+    metrics = network.simulate_round("duck_fake")
 
     assert metrics.alive_nodes == 3
+    assert metrics.n_cluster_heads == 1
     assert duck.transmit_calls > 0
     assert duck.receive_calls > 0
     assert duck.e_da_reads > 0
