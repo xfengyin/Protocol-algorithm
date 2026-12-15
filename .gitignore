@@ -96,6 +96,9 @@ logs/
 *.json
 !pyproject.toml
 !package.json
+# 黄金基线 JSON（AC-2）：CI 产出后提交入库，作为重构对比硬门禁，
+# 不属于"仿真结果"；精确放行此单个文件，不放行其它 json。
+!tests/golden/protocol_algorithm_baseline.json
 
 # ============================================
 # OS
