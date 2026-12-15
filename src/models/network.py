@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -15,6 +15,15 @@ from ..energy.radio_model import FirstOrderRadioModel
 from .base_station import BaseStation
 from .cluster_head import ClusterHead
 from .node import Node, NodeRole
+
+
+class _ProtocolLike(Protocol):
+    """Network 实际调用的协议结构类型（models 本地私有，不导入 LEACHProtocol）。"""
+
+    def select_cluster_heads(self, network: "Network", **kwargs: Any) -> List[ClusterHead]: ...
+
+
+ProtocolResolver = Callable[[str], _ProtocolLike]
 
 
 @dataclass
@@ -55,6 +64,8 @@ class Network:
         energy_model: Optional[EnergyModel] = None,
         initial_energy: float = 0.5,
         seed: Optional[int] = None,
+        *,
+        protocol_resolver: Optional[ProtocolResolver] = None,
     ):
         """
         初始化网络
@@ -66,6 +77,7 @@ class Network:
             energy_model: 能量模型
             initial_energy: 初始能量 (J)
             seed: 随机种子
+            protocol_resolver: 协议名到协议实例的解析器；默认解析注册表中的协议
         """
         self.n_nodes = n_nodes
         self.area = area
@@ -82,12 +94,17 @@ class Network:
         self.current_round = 0
         self.metrics_history: List[NetworkMetrics] = []
 
-        # 延迟导入：src.leach.* 反过来依赖 src.models（ClusterHead 等），模块级导入会形成
+        # 延迟导入（E1）：src.leach.* 反过来依赖 src.models（ClusterHead 等），模块级导入会形成
         # models.network -> leach.variants -> leach.classic -> models.cluster_head
         # -> models/__init__ -> models.network 的环。先导入 src.leach.classic 会 ImportError。
-        from ..leach.variants import LEACHRegistry
+        # 只在默认路径（未传入 protocol_resolver）取得注册表解析入口。
+        self._protocol_resolver: ProtocolResolver
+        if protocol_resolver is None:
+            from ..leach.variants import LEACHRegistry
 
-        self._protocol_registry = LEACHRegistry()
+            self._protocol_resolver = LEACHRegistry.get
+        else:
+            self._protocol_resolver = protocol_resolver
 
         self._spatial_index: Optional[cKDTree] = None
         self._index_valid = False
@@ -207,7 +224,7 @@ class Network:
         self.reset_nodes()
         self._invalidate_index()
 
-        protocol = self._protocol_registry.get(protocol_name)
+        protocol = self._protocol_resolver(protocol_name)
         cluster_heads = protocol.select_cluster_heads(self, **kwargs)
 
         self.cluster_heads = cluster_heads
