@@ -46,8 +46,11 @@ LEACH 以"轮"为单位运行，每轮分为两个阶段：
 
 | 阶段 | 名称 | 主要操作 | 时长占比 |
 |------|------|----------|----------|
-| 1 | 设置阶段 (Setup Phase) | 簇头选举、簇形成、TDMA 调度 | ~10% |
-| 2 | 稳定阶段 (Steady Phase) | 数据传输、数据聚合、多路复用 | ~90% |
+| 1 | 设置阶段 (Setup Phase) | 簇头选举 | ~10% |
+| 2 | 稳定阶段 (Steady Phase) | 成员就近关联、数据传输、数据聚合 | ~90% |
+
+本实现没有 TDMA 调度/时隙表，也不是事件驱动仿真；一轮就是一次 `setup_phase` 加一次
+`steady_phase` 的函数调用。
 
 ---
 
@@ -245,10 +248,15 @@ def get_threshold(self, n_iterations: int) -> float:
 
 ### 4.2 簇形成过程
 
-1. 簇头选择完成后，每个簇头广播 `ADVERTISE-CLUSTER-HEAD` 消息
-2. 非簇头节点根据接收信号强度选择**最近的簇头**
-3. 节点向所选簇头发送 `JOIN-CLUSTER` 消息
-4. 簇头创建 TDMA 调度表并广播给成员
+本实现不模拟广播 / JOIN 消息，也不构造 TDMA 时隙表：
+
+1. 协议在 `select_cluster_heads` 中选出簇头，`Network.setup_phase` 将其保存为
+   `cluster_heads`；
+2. `Network.steady_phase` 对所有存活节点计算到各簇头的欧氏距离，普通节点选择**最近的
+   簇头**并调用 `join_cluster`，记录成员关系与 `cluster_id`；
+3. 成员向簇头发送数据、簇头接收并聚合后发往基站，能耗按 §4.3 与 §3 的公式计入。
+
+没有广播/握手消息，也没有 TDMA 调度表；成员关联是稳态阶段的第一步。
 
 ### 4.3 稳定阶段数据传输
 
@@ -516,6 +524,33 @@ results = engine.run_parameter_sweep(
     n_runs=5
 )
 ```
+
+### 7.5 协议解析器与随机源注入
+
+`Network` 默认每轮通过 `LEACHRegistry.get(protocol_name)` 新建协议实例（S-01），并默认
+委托全局 `np.random`。第一阶段新增两个 keyword-only 扩展参数：
+
+- `protocol_resolver`：`Callable[[str], _ProtocolLike]`，替换协议实例化路径；返回对象只需
+  实现 `select_cluster_heads(network, **kwargs)`；
+- `rng`：提供 `shuffle` / `random` / `uniform`（见 `src/models/rng.py` 的 `RandomSource`）；
+  与 `seed` 互斥，同时传入抛 `ValueError`；不传时仍走全局 `np.random`（S-05）。
+
+```python
+from src.leach import LEACHRegistry
+from src.models.network import Network
+import numpy as np
+
+network = Network(
+    n_nodes=100,
+    area=(0, 100, 0, 100),
+    base_station_pos=(50, 50),
+    protocol_resolver=lambda name: LEACHRegistry.create(name, p=0.05),
+    rng=np.random.RandomState(42),      # 与 seed 二选一
+)
+```
+
+默认注册表包含 4 个协议的 8 个别名；AI 选择器不默认接入。AI 适配器写法与已知限制见
+`docs/api_reference.md` §9.4 与 §10。
 
 ---
 
