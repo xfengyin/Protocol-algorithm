@@ -144,7 +144,7 @@ def _values_close(left: Any, right: Any, tol: float) -> bool:
         return left is right
     if isinstance(left, str) and isinstance(right, str):
         return left == right
-    return left == right
+    return bool(left == right)
 
 
 def compare_snapshots(
